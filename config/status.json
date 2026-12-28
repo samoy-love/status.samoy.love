@@ -71,16 +71,19 @@
       ],
       "builds": [
         {
+          "app": "chillhub-site",
           "title": "Сайт",
           "type": "url",
           "path": "https://launcher.samoy.love/version.json"
         },
         {
+          "app": "chillhub-api",
           "title": "Публичный API",
           "type": "release",
           "path": "/opt/chillhub-api/current"
         },
         {
+          "app": "chillhub-admin",
           "title": "Админка",
           "type": "release",
           "path": "/opt/chillhub-admin/current"
@@ -126,6 +129,7 @@
       ],
       "builds": [
         {
+          "app": "snakes",
           "title": "Сервер и клиент",
           "type": "url",
           "path": "https://snakes.samoy.love/version.json"
@@ -178,6 +182,7 @@
       ],
       "builds": [
         {
+          "app": "die",
           "title": "Игра",
           "type": "url",
           "path": "https://die.samoy.love/version.json"
@@ -218,6 +223,7 @@
       ],
       "builds": [
         {
+          "app": "metro",
           "title": "Сайт",
           "type": "url",
           "path": "https://metro.samoy.love/version.json"
@@ -246,6 +252,7 @@
       ],
       "builds": [
         {
+          "app": "samoylove",
           "title": "Сайт",
           "type": "url",
           "path": "https://samoy.love/version.json"
@@ -296,16 +303,19 @@
       ],
       "builds": [
         {
+          "app": "status-site",
           "title": "Страница",
           "type": "url",
           "path": "https://status.samoy.love/version.json"
         },
         {
+          "app": "status-agent",
           "title": "Агент",
           "type": "release",
           "path": "/opt/status-agent/current"
         },
         {
+          "app": "samoylove-bot",
           "title": "Бот",
           "type": "release",
           "path": "/opt/samoylove-bot/current"
@@ -339,6 +349,7 @@
       ],
       "builds": [
         {
+          "app": "metrics",
           "title": "Стек",
           "type": "release",
           "path": "/opt/samoylove-metrics/current"
@@ -351,7 +362,7 @@
       "subtitle": "cs.samoy.love · разбор матчей CS2",
       "url": "https://cs.samoy.love",
       "accent": "oklch(0.8 0.15 85)",
-      "//": "Заведён ради карточки выкатки: без проекта шапка и строки целей показывались id вида cs2-api, и по ним не понять, что катится.",
+      "//": "Сборки работают на других машинах. Страница показывает последнюю подтверждённую выкатку из журнала.",
       "checks": [
         {
           "id": "cs2-health",
@@ -364,6 +375,28 @@
           "expectType": "text/plain",
           "bodyIncludes": "ok",
           "cert": "cs.samoy.love"
+        }
+      ],
+      "builds": [
+        {
+          "app": "cs2-api",
+          "title": "Сайт и API",
+          "type": "events"
+        },
+        {
+          "app": "cs2-worker",
+          "title": "Разбор демок",
+          "type": "events"
+        },
+        {
+          "app": "cs2-chain",
+          "title": "Сбор матчей и бот",
+          "type": "events"
+        },
+        {
+          "app": "cs2-render",
+          "title": "Рендер видео",
+          "type": "events"
         }
       ]
     }
@@ -455,6 +488,10 @@
     "cs2-chain": {
       "project": "cs2",
       "title": "Сбор матчей и бот"
+    },
+    "cs2-render": {
+      "project": "cs2",
+      "title": "Рендер видео"
     }
   }
 }
