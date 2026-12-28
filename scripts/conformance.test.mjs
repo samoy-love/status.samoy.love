@@ -276,3 +276,49 @@ test('общий вердикт совпадает, когда критичны�
   assert.equal(await overall(agentData), 'degraded', 'агент: лежит второстепенная');
   assert.equal(await overall(probeData), 'degraded', 'сторож: лежит второстепенная');
 });
+
+test('сторож перепроверяет сеть и сообщает об увеличении перерыва', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'probe-confirm-'));
+  let hits = 0;
+  const server = createServer((_req, res) => {
+    hits += 1;
+    if (hits === 1) {
+      res.writeHead(503);
+      res.end();
+      return;
+    }
+    res.end(JSON.stringify({ updated: new Date().toISOString() }));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    server.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const cfg = join(dir, 'status.json');
+  await writeFile(cfg, JSON.stringify({ projects: [] }));
+  const stateFile = join(dir, 'state.json');
+  async function check(hours) {
+    const previous = await readFile(stateFile, 'utf8').then(JSON.parse, () => ({}));
+    previous.updated = new Date(Date.now() - hours * 3600000).toISOString();
+    await writeFile(stateFile, JSON.stringify(previous));
+    const { out } = await run(process.execPath, [join(ROOT, 'scripts/probe.mjs')], {
+      cwd: ROOT,
+      env: {
+        ...process.env,
+        STATUS_CONFIG: cfg,
+        STATUS_DATA: dir,
+        TELEGRAM_BOT_TOKEN: '',
+        TELEGRAM_CHAT_ID: '',
+        STATUS_SUMMARY_URL: 'http://127.0.0.1:' + server.address().port + '/summary',
+      },
+    });
+    assert.equal(JSON.parse(await readFile(stateFile, 'utf8')).agent.problem, null);
+    return out.includes('Внешняя проверка не запускалась');
+  }
+  assert.equal(await check(7), true);
+  assert.equal(hits, 2);
+  assert.equal(await check(8), false);
+  assert.equal(await check(12), true);
+  assert.equal(await check(25), true);
+  assert.equal(await check(2), false);
+});

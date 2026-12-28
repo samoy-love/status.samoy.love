@@ -207,18 +207,20 @@ func main() {
 				events = kept
 			}
 
-			for _, e := range events {
+			for _, batch := range alertBatches(events) {
+				e := batch[0]
+				text, project := batchMessage(batch)
 				// SendLong, а не SendWith: список выкаченных коммитов больше не
 				// режется, и релиз на сорок тем в одно сообщение не влезает.
 				// Частичная неудача внутри такой отправки — это ошибка целиком,
 				// иначе владелец увидел бы половину списка и принял её за весь.
-				if err := tg.SendLong(ctx, cfg.Owner, formatEvent(e), alertKeyboard(e.Project)); err != nil {
+				if err := tg.SendLong(ctx, cfg.Owner, text, alertKeyboard(project)); err != nil {
 					metrics.sendFailed()
 					log.Printf("уведомление не отправлено (%s %s): %v", e.Kind, e.Key, err)
 					continue
 				}
 				metrics.notified(string(e.Kind), time.Now().UTC())
-				log.Printf("уведомление: %s %s", e.Kind, e.Key)
+				log.Printf("уведомление: %s %s, событий %d", e.Kind, e.Key, len(batch))
 			}
 
 			// Файл переписывается на каждом обходе, а не только при событии:
