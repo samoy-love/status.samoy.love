@@ -271,8 +271,9 @@ const DATA_URL = import.meta.env.PUBLIC_DATA_URL ?? '/data/summary.json';
       b.version ? `<b>${esc(b.version)}</b> · ` : ''
     }${b.at ? esc(fmtDate(b.at)) : '—'}</span>`;
 
-    // Первая запись истории — это и есть текущая версия, её уже показали.
-    const past = (b.history ?? []).slice(1);
+    // Прежняя выкатка остаётся видимой, пока новая версия не подтверждена.
+    const history = b.history ?? [];
+    const past = history[0]?.version === b.version ? history.slice(1) : history;
     if (!past.length) {
       return `<li class="info-item">
         <span class="i-title">${esc(b.title)}</span>
@@ -284,7 +285,7 @@ const DATA_URL = import.meta.env.PUBLIC_DATA_URL ?? '/data/summary.json';
       .map(
         (r) => `<li class="rel">
           <span class="mono rel-v">${esc(r.version)}</span>
-          <span class="mono rel-at"${exactAttr(r.seen)}>${esc(fmtDate(r.seen))}</span>
+          <span class="mono rel-at"${exactAttr(r.at || r.seen)}>${esc(fmtDate(r.at || r.seen))}</span>
         </li>`,
       )
       .join('');
@@ -297,7 +298,7 @@ const DATA_URL = import.meta.env.PUBLIC_DATA_URL ?? '/data/summary.json';
           <span class="chev sm" aria-hidden="true"></span>
         </summary>
         <ol class="rel-list" role="list">${rows}</ol>
-        <p class="rel-hint mono">время — когда версия впервые увидена работающей</p>
+        <p class="rel-hint mono">время выкатки или первого наблюдения</p>
       </details>
     </li>`;
   }

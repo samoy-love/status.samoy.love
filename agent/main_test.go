@@ -914,7 +914,7 @@ func TestЖурналСобытийЧитаетсяПоКурсору(t *testing
 
 	// Курсора нет: журнал считается прочитанным, иначе в историю уехали бы две
 	// недели выкаток, о которых записи уже есть.
-	got, cursor := readEvents(dir, 0, eventsMaxPerRun)
+	got, cursor := readEvents(dir, 0, eventsMaxPerRun, false)
 	if len(got) != 0 {
 		t.Fatalf("первый запуск разобрал журнал целиком: %+v", got)
 	}
@@ -924,7 +924,7 @@ func TestЖурналСобытийЧитаетсяПоКурсору(t *testing
 
 	// А дальше — всё, что не старше курсора: события той же миллисекунды у
 	// другой цели иначе потерялись бы навсегда.
-	got, cursor = readEvents(dir, 1785924102000, eventsMaxPerRun)
+	got, cursor = readEvents(dir, 1785924102000, eventsMaxPerRun, false)
 	if len(got) != 2 {
 		t.Fatalf("прочитано %d событий: %+v", len(got), got)
 	}
@@ -935,7 +935,7 @@ func TestЖурналСобытийЧитаетсяПоКурсору(t *testing
 		t.Errorf("курсор не доехал до последнего файла: %d", cursor)
 	}
 
-	got, _ = readEvents(dir, 1785924103001, eventsMaxPerRun)
+	got, _ = readEvents(dir, 1785924103001, eventsMaxPerRun, false)
 	if len(got) != 0 {
 		t.Errorf("прочитано лишнее после курсора: %+v", got)
 	}
@@ -980,7 +980,7 @@ func TestЖурналСобытийНеПадаетНаМусоре(t *testing.T
 	good["id"] = strings.Repeat("d", 64)
 	writeEventFile(t, dir, 1785924102700, "snakes", "success", good)
 
-	got, cursor := readEvents(dir, 1785924102000, eventsMaxPerRun)
+	got, cursor := readEvents(dir, 1785924102000, eventsMaxPerRun, false)
 	if len(got) != 1 || got[0].Version != "v1" {
 		t.Fatalf("мусор проехал в историю или утащил с собой годное событие: %+v", got)
 	}
@@ -1008,7 +1008,7 @@ func TestСимлинкВЖурналеНеЧитается(t *testing.T) {
 	good["id"] = strings.Repeat("e", 64)
 	writeEventFile(t, dir, 1785924102500, "metro", "success", good)
 
-	got, _ := readEvents(dir, 1785924102000, eventsMaxPerRun)
+	got, _ := readEvents(dir, 1785924102000, eventsMaxPerRun, false)
 	if len(got) != 1 || got[0].App != "metro" {
 		t.Fatalf("симлинк прочитан: %+v", got)
 	}
@@ -1021,7 +1021,7 @@ func TestЖурналСобытийБерётНеБольшеПределаЗа�
 		body["id"] = fmt.Sprintf("%064x", i)
 		writeEventFile(t, dir, 1785924102000+int64(i), "snakes", "success", body)
 	}
-	got, cursor := readEvents(dir, 1785924102000, 2)
+	got, cursor := readEvents(dir, 1785924102000, 2, false)
 	if len(got) != 2 {
 		t.Fatalf("предел на запуск не соблюдён: %d событий", len(got))
 	}
@@ -1029,7 +1029,7 @@ func TestЖурналСобытийБерётНеБольшеПределаЗа�
 	if cursor != 1785924102001 {
 		t.Fatalf("курсор перескочил неразобранное: %d", cursor)
 	}
-	got, _ = readEvents(dir, cursor, 10)
+	got, _ = readEvents(dir, cursor, 10, false)
 	if len(got) != 4 {
 		t.Errorf("остаток журнала потерян: %+v", got)
 	}
@@ -1037,7 +1037,7 @@ func TestЖурналСобытийБерётНеБольшеПределаЗа�
 
 func TestОтсутствующийЖурналНеАвария(t *testing.T) {
 	// Агент обязан работать на машине, где deploy-kit ещё не раскладывали.
-	got, cursor := readEvents(filepath.Join(t.TempDir(), "нет"), 42, eventsMaxPerRun)
+	got, cursor := readEvents(filepath.Join(t.TempDir(), "нет"), 42, eventsMaxPerRun, false)
 	if got != nil || cursor != 42 {
 		t.Errorf("отсутствие каталога сдвинуло курсор или выдумало события: %+v, %d", got, cursor)
 	}

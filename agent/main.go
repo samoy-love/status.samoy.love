@@ -180,6 +180,7 @@ type Unit struct {
 //   - type "url"     — /version.json, который кладёт общий пайплайн: самый
 //     точный источник, потому что отвечает сам работающий сервис, а не диск
 //   - type "release" — путь это симлинк на каталог релиза; его имя и есть версия
+//   - type "events"  — последняя подтверждённая выкатка из журнала
 //   - type "file"    — только время изменения файла, версии нет
 //
 // "url" появился, когда все проекты переехали на deploy-kit: до этого версия
@@ -247,6 +248,9 @@ type State struct {
 	// повторно, а от повтора защищает id события в записи истории (applyEvent).
 	// Ноль означает «курсора нет» — журнал считается прочитанным, см. readEvents.
 	EventsMs int64 `json:"eventsMs,omitempty"`
+	// HistoryIndexed отмечает однократное чтение пропущенных событий после
+	// привязки сборок к APP. На холодном старте старый журнал не импортируем.
+	HistoryIndexed bool `json:"historyIndexed,omitempty"`
 
 	// Unexplained — версии, которые агент видит на проде, но о выкатке которых
 	// события не было. Опрос /version.json остался, изменился его смысл: это
@@ -258,8 +262,9 @@ type State struct {
 // Unexplained — необъявленная версия одной цели: что именно раздаёт прод и с
 // какого момента об этом некому рассказать.
 type Unexplained struct {
-	Version string `json:"version"`
-	Since   string `json:"since"`
+	Version  string `json:"version"`
+	Since    string `json:"since"`
+	Reported bool   `json:"reported,omitempty"`
 }
 
 // ------------------------------------------------------------------ выдача
@@ -378,6 +383,10 @@ type Release struct {
 	// Публиковать его не страшно: это sha256, прообраз по нему не
 	// восстанавливается (контракт, §5).
 	EventID string `json:"eventId,omitempty"`
+	// Один успех могут подтвердить и release.sh на сервере, и CI. У них
+	// разные id, но общий прогон. Храним только проверенный хеш прогона.
+	SuccessGroup string `json:"successGroup,omitempty"`
+	LocalSuccess bool   `json:"localSuccess,omitempty"`
 	// Changelog — что изменилось в этой версии, по строке на пункт.
 	//
 	// releases.json — единственное место, где список переживает следующую
@@ -786,6 +795,8 @@ func buildInfo(b Build, client *http.Client) OutBuild {
 			// проверенных ссылок списка изменений.
 			out.CommitURL = commitURL(repoBase(out.Changelog), v.Commit)
 		}
+	case "events":
+		// Удалённая сборка. Сведения о последней выкатке добавит buildSummary.
 	case "release":
 		// Симлинк вида current -> releases/20260801-225039-5486b2d:
 		// имя каталога и есть версия — дата плюс короткий коммит.
@@ -1482,35 +1493,9 @@ func main() {
 	// не разница двух снимков /version.json. Читается это ДО обхода целей —
 	// дальше в summary.json уезжает уже пополненная история, и запись о выкатке
 	// не отстаёт от версии на минуту.
+	previousMs, indexed := state.EventsMs, state.HistoryIndexed
 	if *eventsDir != "" {
-		keys := eventKeys(cfg)
-		events, cursor := readEvents(*eventsDir, state.EventsMs, eventsMaxPerRun)
-		added := 0
-		for _, ev := range events {
-			key, ok := keys[ev.App]
-			if !ok {
-				// Цель выкатывается, но статус-страница о ней не знает. Это не
-				// повод молчать: событие уже случилось, и о расхождении конфигов
-				// должно быть сказано вслух — иначе история цели просто не
-				// ведётся, и заметить это можно будет только по пустому
-				// /changelog.
-				log.Printf("событие %s: цель %q не найдена в конфиге, история не пополнена", ev.File, ev.App)
-				continue
-			}
-			before := len(releases[key])
-			releases[key] = applyEvent(releases[key], ev, now)
-			if len(releases[key]) != before {
-				added++
-			}
-		}
-		// Курсор двигаем и тогда, когда ни одно событие не легло в историю:
-		// перечитывать журнал заново незачем, а испорченный или чужой файл не
-		// имеет права остановить его навсегда.
-		state.EventsMs = cursor
-		if len(events) > 0 {
-			log.Printf("журнал выкаток: разобрано событий %d, записей истории добавлено %d, курсор %d",
-				len(events), added, cursor)
-		}
+		updateHistory(*eventsDir, cfg, &state, releases, now)
 	}
 	anomalies := newAnomalyTracker(state.Unexplained)
 
@@ -1678,15 +1663,14 @@ func main() {
 			op.Units = append(op.Units, ou)
 		}
 		for _, b := range p.Builds {
-			ob := buildInfo(b, client)
+			key := p.ID + "::" + b.Title
+			ob := buildSummary(b, client, releases[key])
 			if ob.URL == "" {
 				ob.URL = p.URL
 			}
-			key := p.ID + "::" + b.Title
 			// Опрос версии остался, но стал проверкой: версия на проде, о
 			// которой не было события, — аномалия, а не запись в историю.
 			ob.Anomaly, ob.AnomalySince = anomalies.check(key, ob.Version, releases[key], now)
-			ob.History = historyForPage(releases[key])
 			op.Builds = append(op.Builds, ob)
 		}
 		op.Status = projectStatus(op)
@@ -1718,16 +1702,19 @@ func main() {
 	if len(state.Unexplained) == 0 {
 		state.Unexplained = nil
 	}
+	// При ошибке записи истории курсор остаётся на месте. Повтор безопасен
+	// и после сбоя между двумя переименованиями файлов.
+	releasesPath := filepath.Join(*dataDir, "releases.json")
+	if err := writeJSON(releasesPath, releases); err != nil {
+		log.Printf("не удалось записать %s: %v", releasesPath, err)
+		state.EventsMs, state.HistoryIndexed = previousMs, indexed
+	}
 	if err := writeJSON(filepath.Join(*dataDir, "state.json"), state); err != nil {
 		log.Fatalf("не удалось записать state.json: %v", err)
 	}
 	incidentsPath := filepath.Join(*dataDir, "incidents.json")
 	if err := writeJSON(incidentsPath, incidents); err != nil {
 		log.Printf("не удалось записать %s: %v", incidentsPath, err)
-	}
-	releasesPath := filepath.Join(*dataDir, "releases.json")
-	if err := writeJSON(releasesPath, releases); err != nil {
-		log.Printf("не удалось записать %s: %v", releasesPath, err)
 	}
 	if err := writeJSON(filepath.Join(*dataDir, "summary.json"), out); err != nil {
 		log.Fatalf("не удалось записать summary.json: %v", err)
@@ -1987,6 +1974,8 @@ var eventVersionRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._+-]{0,127}$`)
 // одновременного обновления обеих сторон), но и в файл агента не попадает.
 type rawEvent struct {
 	V         int      `json:"v"`
+	Group     string   `json:"group"`
+	Source    string   `json:"source"`
 	ID        string   `json:"id"`
 	Kind      string   `json:"kind"`
 	App       string   `json:"app"`
@@ -1998,6 +1987,8 @@ type rawEvent struct {
 // deployEvent — проверенное событие выкатки. Всё, что здесь лежит, прошло
 // проверку типа, длины, перечисления и очистку от управляющих символов.
 type deployEvent struct {
+	Group   string
+	Source  string
 	File    string
 	ID      string
 	Kind    string
@@ -2093,12 +2084,73 @@ func eventKeys(cfg Config) map[string]string {
 	return keys
 }
 
+// buildSummary показывает последнюю подтверждённую выкатку для целей,
+// у которых нет доступного отсюда version.json или симлинка. Для других
+// целей наблюдаемая версия и журнал остаются независимыми.
+func buildSummary(b Build, client *http.Client, history []Release) OutBuild {
+	ob := buildInfo(b, client)
+	ob.History = historyForPage(history)
+	if b.Type == "events" && len(history) > 0 && history[0].EventID != "" {
+		latest := history[0]
+		ob.Version, ob.At, ob.Changelog = latest.Version, latest.At, latest.Changelog
+	}
+	return ob
+}
+
+func updateHistory(dir string, cfg Config, state *State, releases map[string][]Release, now time.Time) {
+	keys := eventKeys(cfg)
+	backfill := state.EventsMs > 0 && !state.HistoryIndexed
+	events, cursor := readEvents(dir, state.EventsMs, eventsMaxPerRun, backfill)
+	// На обновлении читаем хвост журнала повторно только для целей, у
+	// которых ещё нет истории событий. Старые наблюдения без id сохраняем.
+	// Дату границы фиксируем до обхода, чтобы не потерять совпавшие секунды.
+	previous := map[string]Release{}
+	if backfill {
+		for key, history := range releases {
+			if len(history) > 0 {
+				previous[key] = history[0]
+			}
+		}
+	}
+	added := 0
+	for _, ev := range events {
+		key, ok := keys[ev.App]
+		ms := eventMs(ev.File)
+		if !ok {
+			if backfill || ms > state.EventsMs {
+				log.Printf("событие %s: цель %q не найдена в конфиге, история не пополнена", ev.File, ev.App)
+			}
+			continue
+		}
+		if old, exists := previous[key]; exists && ms < state.EventsMs {
+			head, err := time.Parse(time.RFC3339, firstNonEmpty(old.At, old.Seen))
+			at, atErr := time.Parse(time.RFC3339, ev.At)
+			if old.EventID != "" || err != nil || atErr != nil || !at.After(head) {
+				continue
+			}
+		}
+		before := releases[key]
+		after := applyEvent(before, ev, now)
+		if len(after) > 0 && (len(before) == 0 || before[0].EventID != after[0].EventID) {
+			added++
+		}
+		releases[key] = after
+	}
+	if added > 0 || cursor != state.EventsMs {
+		log.Printf("журнал выкаток: разобрано событий %d, записей истории добавлено %d, курсор %d", len(events), added, cursor)
+	}
+	if len(events) > 0 || cursor != state.EventsMs {
+		state.HistoryIndexed = true
+	}
+	state.EventsMs = cursor
+}
+
 // readEvents — что нового в журнале после курсора.
 //
 // Второе значение — новый курсор. Он двигается и на пропущенном файле:
 // испорченное событие не имеет права остановить журнал, иначе одна опечатка
 // писателя навсегда останавливает историю выкаток.
-func readEvents(dir string, sinceMs int64, limit int) ([]deployEvent, int64) {
+func readEvents(dir string, sinceMs int64, limit int, backfill bool) ([]deployEvent, int64) {
 	// Каталога может не быть вовсе: агент обязан работать на машине, где
 	// deploy-kit ещё не раскладывали, и на своей же машине разработчика.
 	ents, err := os.ReadDir(dir)
@@ -2146,6 +2198,15 @@ func readEvents(dir string, sinceMs int64, limit int) ([]deployEvent, int64) {
 	defer func() { _ = root.Close() }()
 
 	cursor := sinceMs
+	if backfill {
+		// Не более половины бюджета тратим на старые события. Даже при
+		// переполненном журнале все новые события пройдут обычным путём.
+		first := sort.Search(len(names), func(i int) bool { return eventMs(names[i]) >= sinceMs })
+		if first > 0 && limit > 1 {
+			names = names[max(0, first-limit/2):]
+			sinceMs = eventMs(names[0])
+		}
+	}
 	taken := 0
 	var out []deployEvent
 	for _, name := range names {
@@ -2162,6 +2223,10 @@ func readEvents(dir string, sinceMs int64, limit int) ([]deployEvent, int64) {
 		taken++
 		if ms > cursor {
 			cursor = ms
+		}
+		// started и failure не обязаны иметь версию и не создают релиза.
+		if !eventMakesHistory(eventFileRe.FindStringSubmatch(name)[3]) {
+			continue
 		}
 		if ev, ok := readEvent(root, name); ok {
 			out = append(out, ev)
@@ -2270,6 +2335,9 @@ func cleanEvent(raw rawEvent, file, fileApp, fileKind string) (deployEvent, bool
 	}
 
 	ev := deployEvent{File: file, ID: raw.ID, Kind: raw.Kind, App: raw.App}
+	if raw.Kind == evSuccess && eventHex64Re.MatchString(raw.Group) && (raw.Source == "ci" || raw.Source == "local") {
+		ev.Group, ev.Source = raw.Group, raw.Source
+	}
 
 	// Версия — то единственное, ради чего запись существует: запись истории без
 	// версии не отвечает ни на один вопрос, который к истории задают.
@@ -2369,27 +2437,33 @@ func cleanEventText(s string) string {
 
 // applyEvent дописывает событие выкатки в историю цели.
 //
-// Дедупликация — по id события, и только по нему. Ни версия, ни время для этого
-// не годятся: две разные выкатки одной цели могут нести одну и ту же версию
-// (перевыкатка после отката, повтор прогона после починки инфраструктуры), и
-// схлопнув их, мы потеряли бы настоящую выкатку — то самое, ради чего события и
-// заводились.
+// Повтор доставки узнаём по id. Для двух подтверждений одной выкатки
+// дополнительно проверяем общий прогон, версию и разные источники.
+// Одна и та же версия в разных прогонах остаётся двумя выкатками.
 func applyEvent(history []Release, ev deployEvent, now time.Time) []Release {
 	if !eventMakesHistory(ev.Kind) || ev.Version == "" || ev.ID == "" {
 		return history
 	}
-	for _, r := range history {
+	record := Release{
+		Version: ev.Version, At: ev.At, Seen: now.Format(time.RFC3339),
+		EventID: ev.ID, Changelog: changelogField(ev.Changelog),
+		SuccessGroup: ev.Group, LocalSuccess: ev.Source == "local",
+	}
+	for i, r := range history {
 		if r.EventID == ev.ID {
 			return history
 		}
+		if ev.Group != "" && r.SuccessGroup == ev.Group && r.Version == ev.Version && r.LocalSuccess != record.LocalSuccess {
+			// CI приносит список изменений. Если два источника попали
+			// в разные запуски агента, дополняем запись на её прежнем месте.
+			if r.LocalSuccess {
+				record.Seen = r.Seen
+				history[i] = record
+			}
+			return trimReleaseChangelogs(history)
+		}
 	}
-	history = append([]Release{{
-		Version:   ev.Version,
-		At:        ev.At,
-		Seen:      now.Format(time.RFC3339),
-		EventID:   ev.ID,
-		Changelog: changelogField(ev.Changelog),
-	}}, history...)
+	history = append([]Release{record}, history...)
 	if len(history) > releasesKeep {
 		history = history[:releasesKeep]
 	}
@@ -2452,8 +2526,14 @@ func (a *anomalyTracker) check(key, version string, history []Release, now time.
 		// событие об успехе написано. Молчим, но помним с какого момента.
 		return "", ""
 	}
-	log.Printf("аномалия: %s раздаёт версию %s с %s, события о её выкатке не было — выкатили мимо пайплайна или событие потерялось",
-		key, version, rec.Since)
+	// На странице аномалия остаётся до подтверждения. В журнал она
+	// попадает при первом срабатывании на каждую новую версию.
+	rec.Reported = true
+	a.next[key] = rec
+	if a.prev[key] != rec {
+		log.Printf("аномалия: %s раздаёт версию %s с %s, события о её выкатке не было — выкатили мимо пайплайна или событие потерялось",
+			key, version, rec.Since)
+	}
 	return anomalyNoEvent, rec.Since
 }
 
@@ -2582,6 +2662,7 @@ func historyForPage(history []Release) []Release {
 	out := make([]Release, len(history))
 	for i, r := range history {
 		r.Changelog = nil
+		r.SuccessGroup, r.LocalSuccess = "", false
 		out[i] = r
 	}
 	return out
